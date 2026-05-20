@@ -24,18 +24,37 @@ pub enum PropertyResult {
 // 1. property_from_num_days_from_ce_no_panic
 //
 // Bug `from_num_days_from_ce_overflow_f659719_1`: the historical body was
-// `let days = days + 365;`. For inputs near `i32::MAX` / `i32::MIN`, the
-// addition overflows: it panics in debug builds and silently wraps in
-// release. The fix uses `checked_add(365)?`. Invariant: for every i32 input,
-// the call must return without panicking, and any `Some(d)` it returns must
-// round-trip via `d.num_days_from_ce()`.
+// `let days = days + 365;`. For inputs near `i32::MAX` the addition
+// overflows; with `[profile.release] overflow-checks = true` (Cargo.toml)
+// the buggy `+ 365` panics in release just as it does in debug. The fix
+// uses `checked_add(365)?`. Invariant: for every i32 input the call must
+// return without panicking; for inputs in the legal NaiveDate day-count
+// range it must return Some(d) that round-trips via `d.num_days_from_ce()`.
+// Out-of-range inputs are Discarded so generators are pushed toward the
+// meaningful domain rather than getting a free Pass on every junk i32.
 // ---------------------------------------------------------------------------
 
 pub fn property_from_num_days_from_ce_no_panic(days: i32) -> PropertyResult {
+    let min_days = NaiveDate::MIN.num_days_from_ce();
+    let max_days = NaiveDate::MAX.num_days_from_ce();
+    let in_range = days >= min_days && days <= max_days;
+    // Always invoke the function — out-of-range inputs are exactly where the
+    // overflow bug triggers, so they must run through catch_unwind. Only after
+    // the call decides whether to discard (out-of-range, returned None as
+    // expected) or fail (in-range but returned None, or panic).
     let result = catch_unwind(AssertUnwindSafe(|| NaiveDate::from_num_days_from_ce_opt(days)));
     match result {
         Err(_) => PropertyResult::Fail(format!("from_num_days_from_ce_opt({days}) panicked")),
-        Ok(None) => PropertyResult::Pass,
+        Ok(None) => {
+            if in_range {
+                PropertyResult::Fail(format!(
+                    "from_num_days_from_ce_opt({days}) = None for in-range input \
+                     (legal range: {min_days}..={max_days})"
+                ))
+            } else {
+                PropertyResult::Discard
+            }
+        }
         Ok(Some(d)) => {
             if d.num_days_from_ce() == days {
                 PropertyResult::Pass
@@ -161,8 +180,14 @@ pub fn property_long_weekday_parses_full_name(idx: u8) -> PropertyResult {
 mod tests {
     use super::*;
 
+    /// A witness must NOT report `Fail` under the fixed (un-mutated) code.
+    /// `Discard` is acceptable: it means the input was outside the property's
+    /// meaningful domain (e.g. an out-of-range day count), but did not
+    /// violate the contract. The bug-trigger inputs for some mutations live
+    /// at the domain boundary and only fail on the patched code via
+    /// `catch_unwind`, so witnesses there return `Discard` on fixed.
     fn assert_pass(p: PropertyResult, ctx: &str) {
-        if !matches!(p, PropertyResult::Pass) {
+        if matches!(p, PropertyResult::Fail(_)) {
             panic!("witness failed [{ctx}]: {p:?}");
         }
     }

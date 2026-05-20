@@ -82,3 +82,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [package.metadata.playground]
 features = ["serde"]
+
+# Keep integer-overflow checks in release builds so panic-on-overflow bugs
+# (e.g. `from_num_days_from_ce_opt` with `i32::MAX`) are observable by the
+# etna runners, which build in --release mode.
+[profile.release]
+overflow-checks = true
